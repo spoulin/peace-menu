@@ -185,6 +185,12 @@ struct Config: Codable {
     /// Switch profile when another app (NotifWatch, for example) switches to one with the same
     /// name, and tell them when the profile changes here.
     var syncProfiles = true
+    /// Running apps and their notification badges, in the ☮ menu and as a red badge on ☮.
+    var showApps = true
+    /// The red badge on ☮ with the total of the apps' badges.
+    var badgeOnIcon = true
+    /// Shows the Dock's apps in a grid to pick one from the keyboard. None by default.
+    var switcherShortcut: Shortcut? = nil
 
     init() {}
 
@@ -199,7 +205,15 @@ struct Config: Codable {
         orderVersion = try c.decodeIfPresent(Int.self, forKey: .orderVersion) ?? 0
         menuIcon = try c.decodeIfPresent(MenuIcon.self, forKey: .menuIcon) ?? .classic
         syncProfiles = try c.decodeIfPresent(Bool.self, forKey: .syncProfiles) ?? true
+        showApps = try c.decodeIfPresent(Bool.self, forKey: .showApps) ?? true
+        badgeOnIcon = try c.decodeIfPresent(Bool.self, forKey: .badgeOnIcon) ?? true
+        // Its name while the switcher was a ring.
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        switcherShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .switcherShortcut)
+            ?? legacy.decodeIfPresent(Shortcut.self, forKey: .ringShortcut)
     }
+
+    private enum LegacyKeys: String, CodingKey { case ringShortcut }
 
     static var starter: Config {
         var c = Config()

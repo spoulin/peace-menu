@@ -29,6 +29,16 @@ one profile for work, one for focus, one for the small screen of a laptop.
 - **Profile sync.** When another app that shares profiles (NotifWatch, for example) switches
   profile, PeaceMenu switches to its profile with the same name, and the other way round. Turn it
   off in Settings › General.
+- **Running apps and notifications.** Right-click ☮: Notifications lists the apps with a badge
+  in the Dock (unread mail, messages), and Running every open app (in a submenu past 12), with
+  its windows when it has several. Choose one to bring it to the front; hold ⌥ to force quit it.
+  A red badge on ☮ shows the total, even with the Dock hidden (a setting turns it off).
+- **App switcher.** Choose a shortcut in Settings and press it: the apps of the Dock show in a
+  grid, with their badges; the ones that aren't running are greyed out. The apps with a badge
+  come first, above a thin line, then the others; in each, the ones you use most come first. Move
+  with the arrows or type the start of a name, then press Return to bring the app to the front,
+  or open it. As with ⌘⇥, keep the modifier down and press the key again to move to the next
+  app; let go to open it.
 - **New icons.** When an app adds an icon, PeaceMenu puts it in its group, or behind the others.
 - **The purple recording indicator.** macOS never lets an app hide it; PeaceMenu keeps it just
   right of ‹, out of the way of your groups.

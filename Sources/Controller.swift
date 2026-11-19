@@ -76,6 +76,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The icons seen at the last layout.
     private var knownKeys: Set<String> = []
     private var checkingStates = false
+    /// The Dock's notification badges, read every second.
+    private var badges: [AppBadge] = []
+    private var badgeTimer: Timer?
+    private var readingBadges = false
 
     private let layoutQueue = DispatchQueue(label: "peacemenu.layout")
     private var layoutRunning = false
@@ -129,8 +133,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             startProfileSync()
             loadActiveProfile()
             syncSeparators()
+            HotKey.shared.onPress = { [unowned self] in AppSwitcher.shared.press(store.config.switcherShortcut) }
+            HotKey.shared.set(store.config.switcherShortcut)
             store.onChange = { [weak self] in
                 self?.syncSeparators()
+                if let self, self.store.config.switcherShortcut != HotKey.shared.current { HotKey.shared.set(self.store.config.switcherShortcut) }
                 if let self, !self.layoutRunning { self.mainItem.button?.image = self.peaceIcon() }
             }
             whenItemsReady { [unowned self] in finishLaunching() }
@@ -149,6 +156,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.watchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.watchUnhideable() }
             self.stateTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.checkStates() }
             self.newItemsTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.watchNewItems() }
+            self.badgeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.readBadges() }
+            // Which apps come to the front, for the order of the app switcher.
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.activationPolicy == .regular, let id = app.bundleIdentifier else { return }
+                Usage.record(id)
+            }
             // A new app usually adds its icon within a few seconds of launching.
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
                 for delay in [2.0, 5.0, 10.0] {
@@ -238,10 +252,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let (key, make) = pendingCreations.removeFirst()
         let before = Set(Mover.menuBarWindows())
         make()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        // Each item gets one window per display, as the items made before it did.
+        let expected = ownWindows.values.first { !$0.isEmpty }?.count ?? NSScreen.screens.count
+        awaitWindows(of: key, notIn: before, expected: expected, started: Date())
+    }
+
+    /// Notes the windows that appeared since `before` once they're all there: when there are
+    /// `expected` of them, or when their number hasn't changed for half a second. Right after a
+    /// relaunch the window server can take over a second to add them; noting them too early
+    /// gives them to the next item instead, and the layout then can't find ☮ or ‹.
+    private func awaitWindows(of key: String, notIn before: Set<CGWindowID>, expected: Int,
+                              started: Date, last: [CGWindowID] = [], stableSince: Date = Date()) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self else { return }
-            ownWindows[key] = Mover.menuBarWindows().filter { !before.contains($0) }
-            log("windows for \(key): \(ownWindows[key] ?? [])")
+            let now = Mover.menuBarWindows().filter { !before.contains($0) }
+            let stableSince = now.count == last.count ? stableSince : Date()
+            let waited = Date().timeIntervalSince(started)
+            let settled = !now.isEmpty && (now.count >= expected || Date().timeIntervalSince(stableSince) >= 0.5)
+            guard settled || waited >= 5 else {
+                awaitWindows(of: key, notIn: before, expected: expected, started: started, last: now, stableSince: stableSince)
+                return
+            }
+            ownWindows[key] = now
+            log("windows for \(key): \(now) after \(String(format: "%.1f", waited)) s")
             creating = false
             runCreations()
         }
@@ -300,11 +333,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         log("mainClicked type \(String(describing: e?.type.rawValue)) flags \(String(describing: e?.modifierFlags.rawValue)) hidden \(isHidden)")
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true || e?.modifierFlags.contains(.option) == true {
             // What the hidden icons say is read first (a quick scan, off the main thread).
+            let showApps = store.config.showApps
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let live = AXIsProcessTrusted() ? Scanner.scan(quick: true) : []
+                let trusted = AXIsProcessTrusted()
+                let live = trusted ? Scanner.scan(quick: true) : []
+                let running = showApps ? Apps.running() : []
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.showMenu(self.buildMainMenu(live: live), on: self.mainItem)
+                    self.showMenu(self.buildMainMenu(live: live, running: running), on: self.mainItem)
                 }
             }
         } else {
@@ -449,21 +485,44 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// on a dark menu bar, darker on a light one, where bright yellow and cyan would fade out.
     private func peaceIcon() -> NSImage? {
         let base = basePeaceIcon()
-        // An icon that changed in an On demand group (hidden) shows as a dot on ☮.
-        guard !changedGroups.isEmpty, let base else { return base }
-        let img = NSImage(size: base.size, flipped: false) { r in
+        // An icon that changed in an On demand group (hidden) shows as an orange dot on ☮, and
+        // the apps' notifications as a red badge with their total.
+        let changed = !changedGroups.isEmpty
+        let total = store.config.showApps && store.config.badgeOnIcon ? badges.reduce(0) { $0 + $1.count } : 0
+        guard changed || total > 0, let base else { return base }
+        // The badge sits top right, past the sign's edge, so ☮ stays readable; the orange dot
+        // then moves to the bottom right.
+        let text = NSAttributedString(string: total > 99 ? "99+" : "\(total)", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .bold), .foregroundColor: NSColor.white])
+        let badge = total > 0 ? NSSize(width: max(10, ceil(text.size().width) + 4), height: 10) : .zero
+        let size = NSSize(width: base.size.width + (total > 0 ? badge.width * 0.6 : 0), height: max(base.size.height, 18))
+        let img = NSImage(size: size, flipped: false) { r in
+            let sign = NSRect(x: 0, y: (r.height - base.size.height) / 2, width: base.size.width, height: base.size.height)
             if base.isTemplate {
                 let dark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                base.tinted(dark ? .white : .black).draw(in: r)
+                base.tinted(dark ? .white : .black).draw(in: sign)
             } else {
-                base.draw(in: r)
+                base.draw(in: sign)
             }
-            NSColor.systemOrange.setFill()
-            NSBezierPath(ovalIn: NSRect(x: r.maxX - 6, y: r.maxY - 6, width: 6, height: 6)).fill()
+            if changed {
+                NSColor.systemOrange.setFill()
+                let y = total > 0 ? sign.minY : sign.maxY - 6
+                NSBezierPath(ovalIn: NSRect(x: sign.maxX - 6, y: y, width: 6, height: 6)).fill()
+            }
+            if total > 0 {
+                let b = NSRect(x: r.maxX - badge.width, y: r.maxY - badge.height, width: badge.width, height: badge.height)
+                NSColor.systemRed.setFill()
+                NSBezierPath(roundedRect: b, xRadius: badge.height / 2, yRadius: badge.height / 2).fill()
+                let t = text.size()
+                text.draw(at: NSPoint(x: b.midX - t.width / 2, y: b.midY - t.height / 2))
+            }
             return true
         }
         img.isTemplate = false
-        img.accessibilityDescription = "PeaceMenu — an icon changed"
+        var what: [String] = []
+        if total > 0 { what.append("\(total) notification\(total == 1 ? "" : "s")") }
+        if changed { what.append("an icon changed") }
+        img.accessibilityDescription = "PeaceMenu — \(what.joined(separator: ", "))"
         return img
     }
 
@@ -599,9 +658,115 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: Notifications
+
+    /// Reads the Dock's badges; a change of total redraws ☮.
+    private func readBadges() {
+        guard store.config.showApps, AXIsProcessTrusted(), !readingBadges else {
+            if !store.config.showApps && !badges.isEmpty { badges = []; refreshPeaceIcon() }
+            return
+        }
+        readingBadges = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let found = Apps.badges()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.readingBadges = false
+                guard found != self.badges, self.store.config.showApps else { return }
+                log("badges: \(found.map { "\($0.bundleID) \($0.label)" })")
+                self.badges = found
+                self.refreshPeaceIcon()
+            }
+        }
+    }
+
+    /// Notifications: the apps with a badge. Running: the regular apps, with their window count
+    /// when they have two or more. Choosing one brings it to the front.
+    private func addApps(to menu: NSMenu, running: [RunningApp]) {
+        guard store.config.showApps else { return }
+        func row(_ name: String, detail: String?, url: URL, icon: NSImage?) -> NSMenuItem {
+            let it = NSMenuItem(title: detail.map { "\(name) · \($0)" } ?? name, action: #selector(appChosen(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = AppRow(url: url)
+            if let icon = icon?.copy() as? NSImage {
+                icon.size = NSSize(width: 16, height: 16)
+                it.image = icon
+            }
+            return it
+        }
+        if !badges.isEmpty {
+            menu.addItem(.sectionHeader(title: "Notifications"))
+            for b in badges {
+                let app = running.first { $0.bundleID == b.bundleID }
+                let name = app?.name ?? FileManager.default.displayName(atPath: b.url.path).replacingOccurrences(of: ".app", with: "")
+                menu.addItem(row(name, detail: b.label, url: b.url, icon: app?.icon ?? NSWorkspace.shared.icon(forFile: b.url.path)))
+            }
+        }
+        let apps = running.filter { $0.url != nil }
+        if !apps.isEmpty {
+            menu.addItem(.sectionHeader(title: "Running"))
+            let rows = apps.flatMap { app in
+                let it = row(app.name, detail: app.windows.count >= 2 ? "\(app.windows.count) windows" : nil, url: app.url!, icon: app.icon)
+                // Two windows or more: a submenu to pick one (the app itself first).
+                if app.windows.count >= 2 { it.submenu = windowMenu(app) }
+                // With ⌥ held, the row becomes Force Quit, as in the Dock.
+                let force = NSMenuItem(title: "Force Quit \(app.name)", action: #selector(forceQuitChosen(_:)), keyEquivalent: "")
+                force.target = self
+                force.representedObject = AppRow(url: app.url!, pid: app.pid)
+                force.image = it.image
+                force.keyEquivalentModifierMask = .option
+                force.isAlternate = true
+                return [it, force]
+            }
+            // Past a dozen apps, the list goes in a submenu: the ☮ menu would outgrow the screen.
+            if apps.count > Self.maxRunningRows {
+                let head = NSMenuItem(title: "\(apps.count) apps", action: nil, keyEquivalent: "")
+                head.image = symbol("square.stack", size: 13)
+                let sub = NSMenu()
+                rows.forEach(sub.addItem)
+                head.submenu = sub
+                menu.addItem(head)
+            } else {
+                rows.forEach(menu.addItem)
+            }
+        }
+        if !badges.isEmpty || !apps.isEmpty { menu.addItem(.separator()) }
+    }
+
+    private static let maxRunningRows = 12
+
+    private func windowMenu(_ app: RunningApp) -> NSMenu {
+        let sub = NSMenu()
+        let all = NSMenuItem(title: "Bring \(app.name) to Front", action: #selector(appChosen(_:)), keyEquivalent: "")
+        all.target = self
+        all.representedObject = AppRow(url: app.url!)
+        sub.addItem(all)
+        sub.addItem(.separator())
+        for w in app.windows {
+            let title = Apps.title(of: w)
+            let it = NSMenuItem(title: title.isEmpty ? "Untitled" : title, action: #selector(appChosen(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = AppRow(url: app.url!, window: w)
+            if Apps.isMinimized(w) { it.image = symbol("minus.square", size: 12) }
+            sub.addItem(it)
+        }
+        return sub
+    }
+
+    @objc private func forceQuitChosen(_ sender: NSMenuItem) {
+        guard let row = sender.representedObject as? AppRow, let pid = row.pid,
+              let app = NSRunningApplication(processIdentifier: pid) else { return }
+        log("force quit \(app.localizedName ?? "\(pid)"): \(app.forceTerminate())")
+    }
+
+    @objc private func appChosen(_ sender: NSMenuItem) {
+        guard let row = sender.representedObject as? AppRow else { return }
+        if let w = row.window { Apps.open(row.url, window: w) } else { Apps.open(row.url) }
+    }
+
     // MARK: Menu
 
-    private func buildMainMenu(live: [LiveItem] = []) -> NSMenu {
+    private func buildMainMenu(live: [LiveItem] = [], running: [RunningApp] = []) -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector?, _ obj: Any? = nil, key: String = "", on: Bool = false, enabled: Bool = true) {
             let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -622,6 +787,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add(p.name, #selector(profileFromMenu(_:)), p.id, on: p.id == store.activeProfile?.id)
         }
         menu.addItem(.separator())
+        addApps(to: menu, running: running)
         addHiddenIcons(to: menu, live: live)
         add(isHidden ? "Show Hidden Icons" : "Hide Icons", #selector(toggleHidden))
         add(layoutRunning ? "Arranging…" : "Arrange Menu Bar Now", #selector(relayout), enabled: !layoutRunning)
