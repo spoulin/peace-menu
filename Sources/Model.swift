@@ -182,6 +182,9 @@ struct Config: Codable {
     /// followed the order of `groups`, first group rightmost.
     var orderVersion = 2
     var menuIcon: MenuIcon = .classic
+    /// Switch profile when another app (NotifWatch, for example) switches to one with the same
+    /// name, and tell them when the profile changes here.
+    var syncProfiles = true
 
     init() {}
 
@@ -195,6 +198,7 @@ struct Config: Codable {
         changeSignal = try c.decodeIfPresent(ChangeSignal.self, forKey: .changeSignal) ?? .peek
         orderVersion = try c.decodeIfPresent(Int.self, forKey: .orderVersion) ?? 0
         menuIcon = try c.decodeIfPresent(MenuIcon.self, forKey: .menuIcon) ?? .classic
+        syncProfiles = try c.decodeIfPresent(Bool.self, forKey: .syncProfiles) ?? true
     }
 
     static var starter: Config {
@@ -254,6 +258,14 @@ final class Store: ObservableObject {
 
     var activeProfile: Profile? {
         config.profiles.first { $0.id == config.activeProfile } ?? config.profiles.first
+    }
+
+    /// The profile with this name, ignoring case and spaces around it.
+    func profile(named name: String) -> Profile? {
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return config.profiles.first {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wanted) == .orderedSame
+        }
     }
 
     func groupIndex(containing key: String) -> Int? {

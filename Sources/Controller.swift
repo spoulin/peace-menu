@@ -54,6 +54,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var isHidden = false
     private var autoHideTimer: Timer?
     private var settingsWindow: NSWindow?
+    /// Keeps the active profile in step with other apps, by name.
+    private var profileSync: ProfileSync?
 
     /// What the bar shows now: the active profile, plus any group toggled from the menu.
     /// The groups shown, from left to right in the bar.
@@ -124,6 +126,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alwaysItem = item
         }
         whenItemsReady { [unowned self] in
+            startProfileSync()
             loadActiveProfile()
             syncSeparators()
             store.onChange = { [weak self] in
@@ -328,11 +331,38 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ungroupedMode = p?.ungrouped ?? .onDemand
     }
 
-    func activateProfile(_ id: UUID) {
+    /// `announce`: tell the other apps (when profile sync is on). Off when the change comes from
+    /// another app.
+    func activateProfile(_ id: UUID, announce: Bool = true) {
         store.config.activeProfile = id
         loadActiveProfile()
         syncSeparators()
         applyLayout(thenHide: isHidden)
+        guard announce, let name = store.activeProfile?.name else { return }
+        // With sync off, ProfileSync still learns the profile, so it's right when sync comes back on.
+        if store.config.syncProfiles { profileSync?.announce(name) } else { profileSync?.setCurrentName(name) }
+    }
+
+    /// Starts in the profile another app last switched to, if PeaceMenu has one with that name,
+    /// then follows the other apps' switches.
+    private func startProfileSync() {
+        let sync = ProfileSync(appID: Bundle.main.bundleIdentifier ?? "peacemenu", currentName: store.activeProfile?.name) { [weak self] name in
+            guard let self else { return }
+            guard self.store.config.syncProfiles else {
+                self.profileSync?.setCurrentName(self.store.activeProfile?.name)
+                return
+            }
+            guard let p = self.store.profile(named: name), p.id != self.store.activeProfile?.id else { return }
+            log("profile sync: \(p.name)")
+            self.activateProfile(p.id, announce: false)
+        }
+        profileSync = sync
+        if store.config.syncProfiles, let last = sync.lastAnnounced(),
+           let p = store.profile(named: last.name), p.id != store.activeProfile?.id {
+            log("profile sync at launch: \(p.name)")
+            store.config.activeProfile = p.id
+            sync.setCurrentName(p.name)
+        }
     }
 
     /// One status item per group, shown only while the group is visible.

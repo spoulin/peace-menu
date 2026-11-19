@@ -26,7 +26,7 @@ DEST="$HOME/Applications/PeaceMenu.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 compile() { # compile <output> [target]
-	swiftc -O -swift-version 5 ${2:+-target "$2"} -o "$1" Sources/*.swift \
+	swiftc -O -swift-version 5 ${2:+-target "$2"} -o "$1" Sources/*.swift Vendor/SharedMacKit/Sources/ProfileSync/*.swift \
 		-framework AppKit -framework SwiftUI -framework ApplicationServices -framework ServiceManagement
 }
 if [[ -n "${UNIVERSAL:-}" ]]; then

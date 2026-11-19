@@ -333,6 +333,11 @@ struct GeneralTab: View {
                 Text("PeaceMenu sees a change when an app changes its icon's text or width. macOS doesn't draw hidden icons, so a change of picture alone (a Slack badge, for example) goes unnoticed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Profiles") {
+                Toggle("Sync profile with other apps", isOn: $store.config.syncProfiles)
+                Text("When another app, such as NotifWatch, switches to a profile, PeaceMenu switches to its profile with the same name, if it has one. Switching here switches them too.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Startup") {
                 Toggle("Open PeaceMenu at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, on in

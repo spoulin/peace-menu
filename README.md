@@ -26,6 +26,9 @@ one profile for work, one for focus, one for the small screen of a laptop.
 - **Hidden icons, at a glance.** Right-click ☮: Hidden Icons lists every hidden group, Off ones
   included, with what each icon says right now (a VPN's status, the battery level). Choose one
   to open its app.
+- **Profile sync.** When another app that shares profiles (NotifWatch, for example) switches
+  profile, PeaceMenu switches to its profile with the same name, and the other way round. Turn it
+  off in Settings › General.
 - **New icons.** When an app adds an icon, PeaceMenu puts it in its group, or behind the others.
 - **The purple recording indicator.** macOS never lets an app hide it; PeaceMenu keeps it just
   right of ‹, out of the way of your groups.
