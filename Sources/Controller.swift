@@ -286,7 +286,35 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Showing and hiding
 
-    func setHidden(_ hidden: Bool, autoHide: Bool = true) {
+    /// Is our item `key` drawn left of ☮? A stretched item right of ☮ would push ☮ off the
+    /// screen, and with it any way to show the icons again (seen after a reboot with new
+    /// displays, when a layout failed). Unknown positions count as yes.
+    private func isLeftOfMain(_ key: String) -> Bool {
+        let mains = (ownWindows[Self.mainKey] ?? []).compactMap(Mover.frame(of:))
+        let frames = (ownWindows[key] ?? []).compactMap(Mover.frame(of:))
+        var compared = false
+        for f in frames {
+            for m in mains where abs(m.minY - f.minY) < 2 {
+                compared = true
+                if f.maxX <= m.minX + 2 { return true }
+            }
+        }
+        return !compared
+    }
+
+    func setHidden(_ hiddenAsked: Bool, autoHide: Bool = true) {
+        var hidden = hiddenAsked
+        // Never stretch something right of ☮: show everything instead, and say so.
+        if alwaysPlaced && !layoutRunning && !isLeftOfMain(Self.alwaysKey) {
+            log("‹‹ is right of ☮: not stretching it; it goes back at the far left at the next layout")
+            alwaysItem?.length = 0
+            alwaysPlaced = false
+        }
+        if hidden && !layoutRunning && !isLeftOfMain(boundaryKey) {
+            log("the hidden zone's edge (\(boundaryKey)) is right of ☮: showing everything instead of hiding")
+            mainItem.button?.toolTip = "PeaceMenu — the menu bar isn't arranged: right-click › Arrange Menu Bar Now"
+            hidden = false
+        }
         log("setHidden \(hidden) autoHide \(autoHide)")
         isHidden = hidden
         autoHideTimer?.invalidate()
